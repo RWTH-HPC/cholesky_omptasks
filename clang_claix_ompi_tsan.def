@@ -1,0 +1,6 @@
+CC = mpicc
+CXX = mpic++
+MPICXX = $(CXX)
+MKLROOT = /opt/intel/Compiler/19.0/1.144/rwthlnk/mkl/
+CFLAGS  += -fsanitize=thread -I$(MKLROOT)/include -O3 -I./ -std=gnu99  -fopenmp -g -fopenmp-version=50
+LDFLAGS += -fsanitize=thread -lpnmpi -L$(MKLROOT)/lib/intel64 -Wl,--rpath,$(MKLROOT)/lib/intel64 -lmkl_intel_lp64 -lmkl_core -lmkl_sequential -lpthread -lm -ldl
