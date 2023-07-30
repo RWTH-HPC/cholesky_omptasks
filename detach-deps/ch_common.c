@@ -15,24 +15,42 @@
 
 static void get_block_rank(int *block_rank, int nt);
 
+#ifdef USE_TSAN_ANNOTATIONS
+#define TsanMemoryReadGetPC(addr, size) __tsan_read_range_pc(addr, size, __builtin_return_address(0))
+#define TsanMemoryWriteGetPC(addr, size) __tsan_write_range_pc(addr, size, __builtin_return_address(0))
+void __tsan_read_range_pc(void *addr, unsigned long size, void *pc);
+void __tsan_write_range_pc(void *addr, unsigned long size, void *pc);
+#else
+#define TsanMemoryReadGetPC(addr, size)
+#define TsanMemoryWriteGetPC(addr, size)
+#endif
+
 void omp_potrf(double *const A, int ts, int ld) {
   static int INFO;
   static const char L = 'L';
+  TsanMemoryWriteGetPC(A, sizeof(double)*ts*ts);
   dpotrf_(&L, &ts, A, &ld, &INFO);
 }
 void omp_trsm(double *A, double *B, int ts, int ld) {
   static char LO = 'L', TR = 'T', NU = 'N', RI = 'R';
   static double DONE = 1.0;
+  TsanMemoryReadGetPC(A, sizeof(double)*ts*ts);
+  TsanMemoryWriteGetPC(B, sizeof(double)*ts*ts);
   dtrsm_(&RI, &LO, &TR, &NU, &ts, &ts, &DONE, A, &ld, B, &ld);
 }
 void omp_gemm(double *A, double *B, double *C, int ts, int ld) {
   static const char TR = 'T', NT = 'N';
   static double DONE = 1.0, DMONE = -1.0;
+  TsanMemoryReadGetPC(A, sizeof(double)*ts*ts);
+  TsanMemoryReadGetPC(B, sizeof(double)*ts*ts);
+  TsanMemoryWriteGetPC(C, sizeof(double)*ts*ts);
   dgemm_(&NT, &TR, &ts, &ts, &ts, &DMONE, A, &ld, B, &ld, &DONE, C, &ld);
 }
 void omp_syrk(double *A, double *B, int ts, int ld) {
   static char LO = 'L', NT = 'N';
   static double DONE = 1.0, DMONE = -1.0;
+  TsanMemoryReadGetPC(A, sizeof(double)*ts*ts);
+  TsanMemoryWriteGetPC(B, sizeof(double)*ts*ts);
   dsyrk_(&LO, &NT, &ts, &ts, &DMONE, A, &ld, &DONE, B, &ld);
 }
 
@@ -132,11 +150,6 @@ int main(int argc, char *argv[]) {
   int check = atoi(argv[3]);    // check result?
 
   const int nt = n / ts;
-
-  if (ts < nt) {
-    printf("block_size must be larger than number of blocks\n");
-    exit(-1);
-  }
 
   if (mype == 0)
     printf("nt = %d, ts = %d\n", nt, ts);
@@ -265,14 +278,16 @@ int main(int argc, char *argv[]) {
   for (int i = 0; i < nt; i++) {
     for (int j = 0; j < nt; j++) {
       if (block_rank[i * nt + j] == mype) {
-        free(A[i][j]);
+//        free(A[i][j]);
+        MPI_Free_mem(A[i][j]);
       }
       if (check)
-        free(Ans[i][j]);
+//        free(Ans[i][j]);
+        MPI_Free_mem(Ans[i][j]);
     }
-    free(C[i]);
+    MPI_Free_mem(C[i]);
   }
-  free(B);
+  MPI_Free_mem(B);
   free(block_rank);
   MPIX_Detach_Finalize();
   MPI_Finalize();
@@ -301,6 +316,11 @@ static void get_block_rank(int *block_rank, int nt) {
     printf("row = %d, col = %d\n", row, col);
 
   int i, j, tmp_rank = 0, offset = 0;
+  for (i = 0; i < nt; i++) {
+    for (j = i; j < nt; j++) {
+      block_rank[i * nt + j] = MPI_PROC_NULL;
+    }
+  }
   for (i = 0; i < nt; i++) {
     for (j = 0; j < nt; j++) {
       block_rank[i * nt + j] = tmp_rank + offset;

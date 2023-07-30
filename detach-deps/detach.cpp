@@ -9,6 +9,28 @@
 #include <string.h>
 #include <thread>
 
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+extern "C" {
+void AnnotateHappensAfter(const char* file, int line, const volatile void* cv);
+void AnnotateHappensBefore(const char* file, int line, const volatile void* cv);
+}
+
+// This marker is used to define a happens-before arc. The race detector will
+// infer an arc from the begin to the end when they share the same pointer
+// argument.
+#define TsanHappensBefore(cv) AnnotateHappensBefore(__FILE__, __LINE__, cv)
+// This marker defines the destination of a happens-before arc.
+#define TsanHappensAfter(cv) AnnotateHappensAfter(__FILE__, __LINE__, cv)
+#else
+#define TsanHappensBefore(cv)
+#define TsanHappensAfter(cv)
+#endif
+#else
+#define TsanHappensBefore(cv)
+#define TsanHappensAfter(cv)
+#endif
+
 using namespace std::chrono_literals;
 
 static std::atomic<int> running{1};
@@ -138,10 +160,14 @@ void run(void) {
   while (running || !singleRequests.empty() || !allRequests.empty()) {
     do {
       std::unique_lock<std::mutex> lck(listMtx);
-      if (!singleRequestsQueue.empty())
+      if (!singleRequestsQueue.empty()){
         singleRequests.splice(singleRequests.begin(), singleRequestsQueue);
-      if (!allRequestsQueue.empty())
+        TsanHappensAfter(&singleRequestsQueue);
+      }
+      if (!allRequestsQueue.empty()){
         allRequests.splice(allRequests.begin(), allRequestsQueue);
+        TsanHappensAfter(&allRequestsQueue);
+      }
       if (singleRequests.empty() && allRequests.empty())
         while (running && singleRequestsQueue.empty() &&
                allRequestsQueue.empty()) {
@@ -159,9 +185,11 @@ void initDetach() {
   initialized = 1;
   // MPIX_DETACH=progress  to use a progress thread
   char* env = getenv("MPIX_DETACH");
-  if (env && std::string(env) == "progress") {
+  if (!env || std::string(env) == "progress") {
     use_progress_thread = 1;
     detachThread = std::thread(run);
+  } else {
+    use_progress_thread = 0;
   }
 }
 
@@ -199,7 +227,9 @@ int MPIX_Detach(MPI_Request *request, MPIX_Detach_callback *callback,
     callback(data, request);
   } else {
     std::unique_lock<std::mutex> lck(listMtx);
-    singleRequestsQueue.push_back(new singleRequest(request, callback, data));
+    auto* req = new singleRequest(request, callback, data);
+    TsanHappensBefore(&singleRequestsQueue);
+    singleRequestsQueue.push_back(req);
     listCv.notify_one();
   }
   return MPI_SUCCESS;
@@ -215,7 +245,9 @@ int MPIX_Detach_status(MPI_Request *request,
     callback(data, request, &status);
   } else {
     std::unique_lock<std::mutex> lck(listMtx);
-    singleRequestsQueue.push_back(new singleRequest(request, callback, data));
+    auto* req = new singleRequest(request, callback, data);
+    TsanHappensBefore(&singleRequestsQueue);
+    singleRequestsQueue.push_back(req);
     listCv.notify_one();
   }
   return MPI_SUCCESS;
@@ -231,8 +263,9 @@ int MPIX_Detach_each(int count, MPI_Request array_of_requests[],
       callback(array_of_data[i], array_of_requests + i);
     } else {
       std::unique_lock<std::mutex> lck(listMtx);
-      singleRequestsQueue.push_back(
-          new singleRequest(array_of_requests + i, callback, array_of_data[i]));
+      auto* req = new singleRequest(array_of_requests + i, callback, array_of_data[i]);
+      TsanHappensBefore(&singleRequestsQueue);
+      singleRequestsQueue.push_back(req);
       listCv.notify_one();
     }
   }
@@ -251,8 +284,9 @@ int MPIX_Detach_each_status(int count, MPI_Request array_of_requests[],
       callback(array_of_data[i], array_of_requests + i, &status);
     } else {
       std::unique_lock<std::mutex> lck(listMtx);
-      singleRequestsQueue.push_back(
-          new singleRequest(array_of_requests + i, callback, array_of_data[i]));
+      auto* req = new singleRequest(array_of_requests + i, callback, array_of_data[i]);
+      TsanHappensBefore(&singleRequestsQueue);
+      singleRequestsQueue.push_back(req);
       listCv.notify_one();
     }
   }
@@ -268,8 +302,9 @@ int MPIX_Detach_all(int count, MPI_Request array_of_requests[],
     callback(data, count, array_of_requests);
   } else {
     std::unique_lock<std::mutex> lck(listMtx);
-    allRequestsQueue.push_back(
-        new allRequest(count, array_of_requests, callback, data));
+    auto* reqs = new allRequest(count, array_of_requests, callback, data);
+    TsanHappensBefore(&allRequestsQueue);
+    allRequestsQueue.push_back(reqs);
     listCv.notify_one();
   }
   return MPI_SUCCESS;
@@ -285,8 +320,9 @@ int MPIX_Detach_all_status(int count, MPI_Request array_of_requests[],
     callback(data, count, array_of_requests, statuses);
   } else {
     std::unique_lock<std::mutex> lck(listMtx);
-    allRequestsQueue.push_back(
-        new allRequest(count, array_of_requests, callback, data));
+    auto* reqs = new allRequest(count, array_of_requests, callback, data);
+    TsanHappensBefore(&allRequestsQueue);
+    allRequestsQueue.push_back(reqs);
     listCv.notify_one();
   }
   return MPI_SUCCESS;
