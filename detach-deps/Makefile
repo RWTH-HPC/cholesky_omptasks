@@ -9,7 +9,7 @@
 #CFLAGS = -h omp -I${MKLROOT}/include -O3
 
 ifneq ($(TARGET),)
-include ../$(TARGET).def
+include $(TARGET).def
 else
 TARGET=generic
 CFLAGS=-fopenmp

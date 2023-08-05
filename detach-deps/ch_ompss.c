@@ -6,10 +6,10 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../extrae.h"
+#include "extrae.h"
 #include "ch_common.h"
 #include "mpi-detach.h"
-#include "../timing.h"
+#include "timing.h"
 
 void Detach_callback(void *data, MPI_Request *req) { omp_fulfill_event((omp_event_handle_t)data); }
 void Detach_all_callback(void *data, int count, MPI_Request req[]) {

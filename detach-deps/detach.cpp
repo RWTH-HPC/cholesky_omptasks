@@ -9,6 +9,9 @@
 #include <string.h>
 #include <thread>
 
+#include <sys/time.h>
+#include <sys/resource.h>
+       
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
 extern "C" {
@@ -334,5 +337,9 @@ int MPIX_Detach_Finalize(){
   if (initialized)
     finiDetach();
  
+  struct rusage end;
+  getrusage(RUSAGE_SELF, &end);
+  printf("MAX RSS[KBytes] during execution: %ld\n", end.ru_maxrss);
+
   return MPI_SUCCESS;
 }

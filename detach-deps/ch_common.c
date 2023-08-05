@@ -11,7 +11,7 @@
 #include "ch_common.h"
 #include "cholesky.h"
 #include "mpi-detach.h"
-#include "../timing.h"
+#include "timing.h"
 
 static void get_block_rank(int *block_rank, int nt);
 
