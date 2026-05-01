@@ -1,0 +1,7 @@
+CC = scorep --verbose --thread=omp:ompt --user --nocompiler icx
+CXX = icpx
+MPICXX = $(CXX)
+MKLROOT ?= /opt/intel/Compiler/19.0/1.144/rwthlnk/mkl/
+CFLAGS  += -I$(MKLROOT)/include -O3 -I./ -fopenmp
+LDFLAGS += -L$(MKLROOT)/lib/intel64 -Wl,--rpath,$(MKLROOT)/lib/intel64 -lmkl_intel_lp64 -lmkl_core -lmkl_sequential -lpthread -lm -ldl
+#-Wl,-no-as-needed -fsanitize=address
