@@ -4,12 +4,12 @@ OpenMP-only variants of the distributed Blocked Cholesky Factorization implement
 # How to build
 ```
 cd openmp-only
-make TARGET=icx
+make TARGET=clang
 ```
 
 For building with Score-P, Score-P needs to be available in the PATH
 ```
-make TARGET=scorep_icx
+make TARGET=scorep_clang
 ```
 
 For other compilers, new <compiler>.def files have to be created with appropriately set variables. Then:

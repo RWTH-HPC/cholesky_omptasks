@@ -13,8 +13,6 @@
 #include "ch_common.h"
 #include "cholesky.h"
 
-static void get_block_rank(int *block_rank, int nt);
-
 #ifdef USE_TSAN_ANNOTATIONS
 #define TsanMemoryReadGetPC(addr, size) __tsan_read_range_pc(addr, size, __builtin_return_address(0))
 #define TsanMemoryWriteGetPC(addr, size) __tsan_write_range_pc(addr, size, __builtin_return_address(0))
@@ -25,8 +23,22 @@ void __tsan_write_range_pc(void *addr, unsigned long size, void *pc);
 #define TsanMemoryWriteGetPC(addr, size)
 #endif
 
-#define lowTaskPrio 2
-#define highTaskPrio 1
+#define prioHighPriorityTasks 1 // tasks with this priority should be scheduled first for a good scheduled execution
+#define prioLowPriorityTasks 2 // tasks with this should be scheduled later for a good scheduled execution
+
+// #define PRINT_MATRIX
+
+int isNan(double val) {
+  if (val != val) // NaN are unequal even to themselves
+    return 1;
+  return 0;
+}
+
+int isInf(double val) {
+  if (isinf(val))
+    return 1;
+  return 0;
+}
 
 void omp_potrf(double *const A, int ts, int ld) {
   static int INFO;
@@ -58,89 +70,90 @@ void omp_syrk(double *A, double *B, int ts, int ld) {
 }
 
 void cholesky_single(const int ts, const int nt, double *A[nt][nt]) {
+  printf("Creating task normal\n");
   for (int k = 0; k < nt; k++) {
 #ifdef USE_NANOS6
-#pragma oss task depend(out : A[k][k]) priority(lowTaskPrio) ompx_name("potrf")
+#pragma oss task depend(out : A[k][k])
 #else
-#pragma omp task depend(out : A[k][k]) priority(lowTaskPrio) ompx_name("potrf")
+#pragma omp task depend(out : A[k][k]) priority(prioHighPriorityTasks) ompx_name("potrf")
 #endif
     { 
       SCOREP_USER_REGION_BEGIN( scorep_potrf_region, "potrf", SCOREP_USER_REGION_TYPE_COMMON)
       omp_potrf(A[k][k], ts, ts);
+      #ifdef DEBUG
+      if (isNan(*A[k][k]))
+        printf("Nan in potrf for k=%i\n",k);
+      if (isInf(*A[k][k]))
+        printf("Inf in potrf for k=%i\n",k);
+      #endif
 #ifdef DEBUG
-      if (mype == 0)
-        printf("potrf:out:A[%d][%d]\n", k, k);
+      printf("potrf:out:A[%d][%d]\n", k, k);
 #endif
       SCOREP_USER_REGION_END( scorep_potrf_region)
     }
     for (int i = k + 1; i < nt; i++) {
+      int trsm_prio = (i==k+1 || i==k+2) ? prioHighPriorityTasks : prioLowPriorityTasks;
 #ifdef USE_NANOS6
-#pragma oss task depend(in : A[k][k]) depend(out : A[k][i]) priority(lowTaskPrio) ompx_name("trsm")
+#pragma oss task depend(in : A[k][k]) depend(out : A[k][i])
 #else
-#pragma omp task depend(in : A[k][k]) depend(out : A[k][i]) priority(lowTaskPrio) ompx_name("trsm")
+#pragma omp task depend(in : A[k][k]) depend(out : A[k][i]) priority(trsm_prio) ompx_name("trsm")
 #endif
       {
         SCOREP_USER_REGION_BEGIN( scorep_trsm_region, "trsm", SCOREP_USER_REGION_TYPE_COMMON)
         omp_trsm(A[k][k], A[k][i], ts, ts);
+        #ifdef DEBUG
+        if (isNan(*A[k][i]))
+          printf("Nan in trsm for k=%i,i=%i\n",k,i);
+        if (isInf(*A[k][i]))
+          printf("Inf in trsm for k=%i,i=%i\n",k,i);
+        #endif
 #ifdef DEBUG
-        if (mype == 0)
-          printf("trsm :in:A[%d][%d]:out:A[%d][%d]\n", k, k, k, i);
+        printf("trsm :in:A[%d][%d]:out:A[%d][%d]\n", k, k, k, i);
 #endif
         SCOREP_USER_REGION_END( scorep_trsm_region)
       }
     }
     for (int i = k + 1; i < nt; i++) {
       for (int j = k + 1; j < i; j++) {
-        if ((i==k+1) && (j==k+1))
-        {
+        int gemm_prio = ((i==k+2) && (j==k+1)) ? prioHighPriorityTasks : prioLowPriorityTasks;
 #ifdef USE_NANOS6
-#pragma oss task depend(in : A[k][i], A[k][j]) depend(out : A[j][i]) priority(lowTaskPrio) ompx_name("good-gemm")
+#pragma oss task depend(in : A[k][i], A[k][j]) depend(out : A[j][i])
 #else
-#pragma omp task depend(in : A[k][i], A[k][j]) depend(out : A[j][i]) priority(lowTaskPrio) ompx_name("good-gemm")
+#pragma omp task depend(in : A[k][i], A[k][j]) depend(out : A[j][i]) priority(gemm_prio) ompx_name("gemm")
 #endif
           {
-            SCOREP_USER_REGION_BEGIN( scorep_first_gemm_region, "first_gemm", SCOREP_USER_REGION_TYPE_COMMON)
+            SCOREP_USER_REGION_BEGIN( scorep_gemm_region, "gemm", SCOREP_USER_REGION_TYPE_COMMON)
             omp_gemm(A[k][i], A[k][j], A[j][i], ts, ts);
+            #ifdef DEBUG
+            if (isNan(*A[j][i]))
+              printf("Nan in gemm for j=%i,i=%i (iter k=%i)\n",j,i,k);
+            if (isInf(*A[j][i]))
+              printf("Inf in gemm for j=%i,i=%i (iter k=%i)\n",j,i,k);
+            #endif
 #ifdef DEBUG
-            if (mype == 0)
-              printf("gemm :in:A[%d][%d]:A[%d][%d]:out:A[%d][%d]\n", k, i, k, j,
+            printf("gemm :in:A[%d][%d]:A[%d][%d]:out:A[%d][%d]\n", k, i, k, j,
                     j, i);
 #endif
-            SCOREP_USER_REGION_END( scorep_first_gemm_region)
-          }
-        }
-        else 
-        {
-#ifdef USE_NANOS6
-#pragma oss task depend(in : A[k][i], A[k][j]) depend(out : A[j][i]) priority(highTaskPrio) ompx_name("bad-gemm")
-#else
-#pragma omp task depend(in : A[k][i], A[k][j]) depend(out : A[j][i]) priority(highTaskPrio) ompx_name("bad-gemm")
-#endif       
-          {
-            SCOREP_USER_REGION_BEGIN( scorep_later_gemm_region, "later_gemm", SCOREP_USER_REGION_TYPE_COMMON)
-            omp_gemm(A[k][i], A[k][j], A[j][i], ts, ts);
-#ifdef DEBUG
-            if (mype == 0)
-              printf("gemm :in:A[%d][%d]:A[%d][%d]:out:A[%d][%d]\n", k, i, k, j,
-                    j, i);
-#endif
-             SCOREP_USER_REGION_END( scorep_later_gemm_region)
-          }   
-        }
-
-        
+            SCOREP_USER_REGION_END( scorep_gemm_region)
+          } 
       }
+      int syrk_prio = (i==k+1) ? prioHighPriorityTasks : prioLowPriorityTasks;
 #ifdef USE_NANOS6
-#pragma oss task depend(in : A[k][i]) depend(out : A[i][i]) priority(lowTaskPrio) ompx_name("syrk")
+#pragma oss task depend(in : A[k][i]) depend(out : A[i][i])
 #else
-#pragma omp task depend(in : A[k][i]) depend(out : A[i][i]) priority(lowTaskPrio) ompx_name("syrk")
+#pragma omp task depend(in : A[k][i]) depend(out : A[i][i]) priority(syrk_prio) ompx_name("syrk")
 #endif
       {
         SCOREP_USER_REGION_BEGIN( scorep_syrk_region, "syrk", SCOREP_USER_REGION_TYPE_COMMON)
         omp_syrk(A[k][i], A[i][i], ts, ts);
+        #ifdef DEBUG
+        if (isNan(*A[i][i]))
+          printf("Nan in syrk for i=%i (iter k=%i)\n",i,k);
+        if (isInf(*A[i][i]))
+          printf("Inf in syrk for i=%i (iter k=%i)\n",i,k);
+        #endif
 #ifdef DEBUG
-        if (mype == 0)
-          printf("syrk :in:A[%d][%d]:out:A[%d][%d]\n", k, i, i, i);
+        printf("syrk :in:A[%d][%d]:out:A[%d][%d]\n", k, i, i, i);
 #endif
         SCOREP_USER_REGION_END( scorep_syrk_region)
       }
@@ -153,16 +166,139 @@ void cholesky_single(const int ts, const int nt, double *A[nt][nt]) {
 #endif
 }
 
-inline void reset_send_flags(char *send_flags) {
-  for (int i = 0; i < np; i++)
-    send_flags[i] = 0;
+void cholesky_check(const int ts, const int nt, double *A[nt][nt]) {
+  for (int k = 0; k < nt; k++) {
+      omp_potrf(A[k][k], ts, ts);
+#ifdef DEBUG
+      printf("potrf:out:A[%d][%d]\n", k, k);
+#endif
+    for (int i = k + 1; i < nt; i++) {
+      
+        omp_trsm(A[k][k], A[k][i], ts, ts);
+#ifdef DEBUG
+        printf("trsm :in:A[%d][%d]:out:A[%d][%d]\n", k, k, k, i);
+#endif
+    }
+    for (int i = k + 1; i < nt; i++) {
+      for (int j = k + 1; j < i; j++) {
+        
+            omp_gemm(A[k][i], A[k][j], A[j][i], ts, ts);
+#ifdef DEBUG
+            printf("gemm :in:A[%d][%d]:A[%d][%d]:out:A[%d][%d]\n", k, i, k, j,
+                    j, i);
+#endif
+      }
+      
+        omp_syrk(A[k][i], A[i][i], ts, ts);
+#ifdef DEBUG
+        printf("syrk :in:A[%d][%d]:out:A[%d][%d]\n", k, i, i, i);
+#endif
+    }
+  }
+}
+
+void cholesky_single_reversed(const int ts, const int nt, double *A[nt][nt]) {
+  printf("Creating task reversed\n");
+  for (int k = 0; k < nt; k++) {
+#ifdef USE_NANOS6
+#pragma oss task depend(out : A[k][k])
+#else
+#pragma omp task depend(out : A[k][k]) priority(prioHighPriorityTasks) ompx_name("potrf")
+#endif
+    {
+      SCOREP_USER_REGION_BEGIN( scorep_potrf_region, "potrf", SCOREP_USER_REGION_TYPE_COMMON)
+      omp_potrf(A[k][k], ts, ts);
+      #ifdef DEBUG
+      if (isNan(*A[k][k]))
+        printf("Nan in potrf for k=%i\n",k);
+      if (isInf(*A[k][k]))
+        printf("Inf in potrf for k=%i\n",k);
+      #endif
+#ifdef DEBUG
+      printf("potrf:out:A[%d][%d]\n", k, k);
+#endif
+      SCOREP_USER_REGION_END( scorep_potrf_region)
+    }
+    for (int i = nt-1; i >= k+1; i--) {
+      int trsm_prio = (i==k+1 || i==k+2) ? prioHighPriorityTasks : prioLowPriorityTasks;
+#ifdef USE_NANOS6
+#pragma oss task depend(in : A[k][k]) depend(out : A[k][i])
+#else
+#pragma omp task depend(in : A[k][k]) depend(out : A[k][i]) priority(trsm_prio) ompx_name("trsm")
+#endif
+      {
+        SCOREP_USER_REGION_BEGIN( scorep_trsm_region, "trsm", SCOREP_USER_REGION_TYPE_COMMON)
+        omp_trsm(A[k][k], A[k][i], ts, ts);
+        #ifdef DEBUG
+        if (isNan(*A[k][i]))
+          printf("Nan in trsm for k=%i,i=%i\n",k,i);
+        if (isInf(*A[k][i]))
+          printf("Inf in trsm for k=%i,i=%i\n",k,i);
+        #endif
+#ifdef DEBUG
+        printf("trsm :in:A[%d][%d]:out:A[%d][%d]\n", k, k, k, i);
+#endif
+        SCOREP_USER_REGION_END( scorep_trsm_region)
+      }
+    }
+    for (int i = nt-1; i >= k+1; i--) {
+      for (int j = i-1; j >= k+1; j--) {
+        int gemm_prio = ((i==k+2) && (j==k+1)) ? prioHighPriorityTasks : prioLowPriorityTasks;
+#ifdef USE_NANOS6
+#pragma oss task depend(in : A[k][i], A[k][j]) depend(out : A[j][i])
+#else
+#pragma omp task depend(in : A[k][i], A[k][j]) depend(out : A[j][i]) priority(gemm_prio) ompx_name("gemm")
+#endif
+          {
+            SCOREP_USER_REGION_BEGIN( scorep_gemm_region, "gemm", SCOREP_USER_REGION_TYPE_COMMON)
+            omp_gemm(A[k][i], A[k][j], A[j][i], ts, ts);
+            #ifdef DEBUG
+            if (isNan(*A[j][i]))
+              printf("Nan in gemm for j=%i,i=%i (iter k=%i)\n",j,i,k);
+            if (isInf(*A[j][i]))
+              printf("Inf in gemm for j=%i,i=%i (iter k=%i)\n",j,i,k);
+            #endif
+#ifdef DEBUG
+            printf("gemm :in:A[%d][%d]:A[%d][%d]:out:A[%d][%d]\n", k, i, k, j,
+                    j, i);
+#endif
+            SCOREP_USER_REGION_END( scorep_gemm_region)
+          }
+      }
+      int syrk_prio = (i==k+1) ? prioHighPriorityTasks : prioLowPriorityTasks;
+#ifdef USE_NANOS6
+#pragma oss task depend(in : A[k][i]) depend(out : A[i][i])
+#else
+#pragma omp task depend(in : A[k][i]) depend(out : A[i][i]) priority(syrk_prio) ompx_name("syrk")
+#endif
+      {
+        SCOREP_USER_REGION_BEGIN( scorep_syrk_region, "syrk", SCOREP_USER_REGION_TYPE_COMMON)
+        omp_syrk(A[k][i], A[i][i], ts, ts);
+        #ifdef DEBUG
+        if (isNan(*A[i][i]))
+          printf("Nan in syrk for i=%i (iter k=%i)\n",i,k);
+        if (isInf(*A[i][i]))
+          printf("Inf in syrk for i=%i (iter k=%i)\n",i,k);
+        #endif
+#ifdef DEBUG
+        printf("syrk :in:A[%d][%d]:out:A[%d][%d]\n", k, i, i, i);
+#endif
+        SCOREP_USER_REGION_END( scorep_syrk_region)
+      }
+    }
+  }
+#ifdef USE_NANOS6
+#pragma oss taskwait
+#else
+#pragma omp taskwait
+#endif
 }
 
 int main(int argc, char *argv[]) {
   int provided;
 
   int max_task_prio = omp_get_max_task_priority();
-  printf("Maximum task prio: %i\n", max_task_prio);
+  printf("Maximum task prio: %i \n", max_task_prio);
 
   
 
@@ -220,72 +356,87 @@ int main(int argc, char *argv[]) {
 
   printf("nt = %d, ts = %d\n", nt, ts);
 
-
-#ifdef DEBUG
-  
-  for (int i = 0; i < nt; i++) {
-    for (int j = 0; j < nt; j++) {
-      printf("%d ", block_rank[i * nt + j]);
-    }
-    printf("\n");
-  }
-#endif
-
   double *Ans[nt][nt];
+  double *Ans_check[nt][nt];
 
-#ifdef USE_NANOS6
-#else
+  float t_init_1 = get_time();
 #pragma omp parallel
 {
-  SCOREP_USER_REGION_BEGIN( scorep_parallel_region, "parallel", SCOREP_USER_REGION_TYPE_COMMON)
-#pragma omp single
-#endif
+  #pragma omp single
   {
-    SCOREP_USER_REGION_BEGIN( scorep_single_region, "single", SCOREP_USER_REGION_TYPE_COMMON)
     for (int i = 0; i < nt; i++) {
       for (int j = 0; j < nt; j++) {
-#ifdef USE_NANOS6
-#pragma oss task depend(out : Ans[i][j]) shared(Ans) priority(highTaskPrio) ompx_name("initialize_tile")
-#else
-#pragma omp task depend(out : Ans[i][j]) shared(Ans) priority(highTaskPrio) ompx_name("initialize_tile")
-#endif
         {
           SCOREP_USER_REGION_BEGIN( scorep_init_tile_region, "init_tile", SCOREP_USER_REGION_TYPE_COMMON)
-          Ans[i][j] = malloc(ts * ts * sizeof(double));
-          initialize_tile(ts, Ans[i][j]);
+          Ans[j][i] = malloc(ts * ts * sizeof(double));
+          #pragma omp task depend(out: Ans[j][i]) shared(Ans)
+          {
+              initialize_tile(ts, Ans[j][i]);
+          }
+
+          if (check) {
+            Ans_check[j][i] = malloc(ts * ts * sizeof(double));
+            #pragma omp task depend(out: Ans_check[j][i]) shared(Ans_check)
+            {
+                initialize_tile(ts, Ans_check[j][i]);
+            }
+          }
+
           SCOREP_USER_REGION_END( scorep_init_tile_region )
         }
       }
-#ifdef USE_NANOS6
-#pragma oss task depend(inout : Ans[i][i]) shared(Ans) priority(highTaskPrio) ompx_name("Ans_calc")
-#else
-#pragma omp task depend(inout : Ans[i][i]) shared(Ans) priority(highTaskPrio) ompx_name("Ans_calc")
-#endif
+      #pragma omp task depend(inout: Ans[i][i]) depend(inout: Ans_check[i][i])
       {
          SCOREP_USER_REGION_BEGIN( scorep_Ans_calc_region, "Ans_calc", SCOREP_USER_REGION_TYPE_COMMON)
         // add to diagonal
-        Ans[i][i][ts / 2 * ts + ts / 2] = (double)nt;
+        for(int ii = 0; ii < ts; ii++)
+        {
+          Ans[i][i][ii * ts + ii] = (double)nt;
+          if (check) {
+            Ans_check[i][i][ii * ts + ii] = (double)nt;
+          }
+        }
+
         SCOREP_USER_REGION_END( scorep_Ans_calc_region )
       }
     }
-    SCOREP_USER_REGION_END( scorep_single_region )
-  }  // omp single
-  SCOREP_USER_REGION_END( scorep_parallel_region )
+  } // omp single
 } // omp parallel
+  float t_init_2 = get_time() - t_init_1;
+  if (verbose)
+    printf("Initialization took: %fsec\n", t_init_2);
+
+#ifdef PRINT_MATRIX
+for (int i = 0; i < n; i++) {    
+  int tile_i = i / ts;
+  int inner_i = i - tile_i * ts;
+
+  for (int j = 0; j < n; j++) {
+    int tile_j = j / ts;
+    int inner_j = j - tile_j * ts;
+
+    printf("%f ",Ans[tile_j][tile_i][ts*inner_j+inner_i]);
+  }
+  printf("\n");
+}
+#endif
 
 #ifdef USE_NANOS6
 #else
   // variables to measure the elapsed time
-  struct timeval t1, t2;
-  double etime;
-  gettimeofday(&t1, NULL);
+  omp_get_max_threads();
+  // struct timeval t1, t2;
+  // double etime;
+  // gettimeofday(&t1, NULL);
+  float t1 = get_time();
   omp_control_tool(omp_control_tool_start, 0, NULL);
 #pragma omp parallel
+{
 #pragma omp single
 #endif
   {
     num_threads = omp_get_max_threads();
-    printf("Low task prio: %i, high task prio: %i, max task prio: %i\n", lowTaskPrio, highTaskPrio, omp_get_max_task_priority());
+    printf("Prio high prio tasks: %i, prio low prio task: %i, max task prio: %i\n", prioHighPriorityTasks, prioLowPriorityTasks, omp_get_max_task_priority());
 
     const float t3 = get_time();
     SCOREP_USER_REGION_BEGIN( scorep_cholesky_single_region, "cholesky_single", SCOREP_USER_REGION_TYPE_COMMON)
@@ -294,27 +445,98 @@ int main(int argc, char *argv[]) {
     const float t4 = get_time() - t3;
 
 
-    float time_ser = t4;
+
+    float time_par = t4;
+    float gflops_par = (((1.0 / 3.0) * n * n * n) / ((time_par)*1.0e+9));
+
+    printf("test:%s-%d-%d-%d:threads:%2d:gflops_ser:%f:time_par:%f:check:%i\n",
+          argv[0], n, ts, num_threads, num_threads, gflops_par, time_par, check);
+
+
+
+    #ifdef PRINT_MATRIX
+    for (int i = 0; i < n; i++) {    
+      int tile_i = i / ts;
+      int inner_i = i - tile_i * ts;
+
+      for (int j = 0; j < n; j++) {
+        int tile_j = j / ts;
+        int inner_j = j - tile_j * ts;
+
+        printf("%f ",Ans[tile_j][tile_i][ts*inner_j+inner_i]);
+      }
+      printf("\n");
+    }
+    #endif
+
+  }
+}
+  omp_control_tool(omp_control_tool_end, 0, NULL);
+  // gettimeofday(&t2, NULL);
+  // etime = (t2.tv_sec - t1.tv_sec) * 1000 + (t2.tv_usec - t1.tv_usec) / 1000;
+  // etime = etime / 1000;
+  float t2 = get_time() - t1;
+  fprintf(stdout, "Time Program        = %f seconds\n", t2);
+
+  
+  if (check) {
+    const float t5 = get_time();
+    cholesky_check(ts, nt, (double *(*)[nt])Ans_check);
+    const float t6 = get_time() - t5;
+
+    float time_ser = t6;
     float gflops_ser = (((1.0 / 3.0) * n * n * n) / ((time_ser)*1.0e+9));
 
-    printf("test:%s-%d-%d-%d:threads:%2d:gflops_ser:%f:time_ser:%f\n",
-          argv[0], n, ts, num_threads, num_threads, gflops_ser, t4);
+    printf("test:%s-%d-%d-%d:threads:%2d:gflops_ser:%f:time_ser:%f:check:%i\n",
+          argv[0], n, ts, num_threads, num_threads, gflops_ser, time_ser, check);
 
-    //printf("Before free of Ans");
+    /* Verification */
+    int hasFailed = 0;
     for (int i = 0; i < nt; i++) {
       for (int j = 0; j < nt; j++) {
-        free(Ans[i][j]);
+          for (int k = 0; k < ts * ts; k++) {
+            if (Ans[i][j][k] != Ans_check[i][j][k]) {
+              hasFailed = 1;
+              // printf("Failed: %f (calc) vs %f (exp) (at i:%i,j:%i,k:%i)\n",Ans[i][j][k], Ans_check[i][j][k],i,j,k);
+            }
+        }
       }
     }
-    //printf("After free of Ans");
-  }
-  omp_control_tool(omp_control_tool_end, 0, NULL);
-  gettimeofday(&t2, NULL);
-  etime = (t2.tv_sec - t1.tv_sec) * 1000 + (t2.tv_usec - t1.tv_usec) / 1000;
-  etime = etime / 1000;
-  fprintf(stdout, "Time Program        = %f seconds\n", etime);
+    if (hasFailed) {
+      printf("CHECK FAILED! Results not matching.\n");
+    }
+    else {
+      printf("Check successful, all matching.\n");
+    }
 
-    return 0;
+#ifdef PRINT_MATRIX
+    printf("Ans Check:\n");    
+    for (int i = 0; i < n; i++) {    
+      int tile_i = i / ts;
+      int inner_i = i - tile_i * ts;
+
+      for (int j = 0; j < n; j++) {
+        int tile_j = j / ts;
+        int inner_j = j - tile_j * ts;
+
+        printf("%f ",Ans_check[tile_j][tile_i][ts*inner_j+inner_i]);
+      }
+      printf("\n");
+    }
+#endif
+
+  }
+
+  // Free matrices
+  for (int i = 0; i < nt; i++) {
+    for (int j = 0; j < nt; j++) {
+      free(Ans[i][j]);
+      if (check) {
+        free(Ans_check[i][j]);
+      }
+    }
+  }
+
+  return 0;
   
 }
-

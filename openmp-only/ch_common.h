@@ -6,16 +6,12 @@
 
 #include <scorep/SCOREP_User.h>
 
-SCOREP_USER_REGION_DEFINE( scorep_parallel_region )
-SCOREP_USER_REGION_DEFINE( scorep_single_region )
 SCOREP_USER_REGION_DEFINE( scorep_cholesky_single_region )
 SCOREP_USER_REGION_DEFINE( scorep_gemm_region )
 SCOREP_USER_REGION_DEFINE( scorep_syrk_region )
 SCOREP_USER_REGION_DEFINE( scorep_trsm_region )
 SCOREP_USER_REGION_DEFINE( scorep_potrf_region )
-SCOREP_USER_REGION_DEFINE( scorep_first_gemm_region )
-SCOREP_USER_REGION_DEFINE( scorep_later_gemm_region )
-SCOREP_USER_REGION_DEFINE( scorep_comm_task_region )
+SCOREP_USER_REGION_DEFINE( scorep_gemm_region )
 SCOREP_USER_REGION_DEFINE( scorep_init_tile_region )
 SCOREP_USER_REGION_DEFINE( scorep_Ans_calc_region )
 
@@ -46,7 +42,6 @@ void omp_syrk(double *A, double *B, int ts, int ld);
 
 #ifdef MAIN
 int np;
-int mype;
 int num_threads;
 #else
 extern int np;

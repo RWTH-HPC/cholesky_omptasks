@@ -142,17 +142,6 @@ static double BLAS_dfpinfo(enum blas_cmach_type cmach) {
   return 0.0;
 }
 
-void add_to_diag_hierarchical(double **matrix, const int ts, const int nt,
-                              const float alpha) {
-  for (int i = 0; i < nt * ts; i++)
-    matrix[(i / ts) * nt + (i / ts)][(i % ts) * ts + (i % ts)] += alpha;
-}
-
-void add_to_diag(double *matrix, const int n, const double alpha) {
-  for (int i = 0; i < n; i++)
-    matrix[i + i * n] += alpha;
-}
-
 float get_time() {
   static double gtod_ref_time_sec = 0.0;
 
@@ -240,28 +229,6 @@ static int check_factorization(int N, double *A1, double *A2, int LDA,
   return info_factorization;
 }
 
-void initialize_matrix(const int n, const int ts, double *matrix) {
-  int ISEED[4] = {0, 0, 0, 1};
-  int intONE = 1;
-
-#ifdef VERBOSE
-  printf("Initializing matrix with random values ...\n");
-#endif
-
-  for (int i = 0; i < n * n; i += n) {
-    dlarnv_(&intONE, &ISEED[0], &n, &matrix[i]);
-  }
-  /*
-          for (int i=0; i<n; i++) {
-                  for (int j=0; j<n; j++) {
-                          matrix[j*n + i] = matrix[j*n + i] + matrix[i*n + j];
-                          matrix[i*n + j] = matrix[j*n + i];
-                  }
-          }
-  */
-  add_to_diag(matrix, n, (double)n);
-}
-
 void initialize_tile(const int ts, double *tile) {
   int ISEED[4] = {0, 0, 0, 1};
   int intONE = 1;
@@ -271,52 +238,8 @@ void initialize_tile(const int ts, double *tile) {
 #endif
 
   int n = ts * ts;
-  for (int i = 0; i < ts * ts; i += n) {
-    dlarnv_(&intONE, &ISEED[0], &n, &tile[i]);
-  }
+  //for (int i = 0; i < ts * ts; i += n) {
+    dlarnv_(&intONE, &ISEED[0], &n, tile);
+  //}
 }
 
-static void gather_block(const int N, const int ts, double *Alin, double *A) {
-  for (int i = 0; i < ts; i++)
-    for (int j = 0; j < ts; j++) {
-      A[i * ts + j] = Alin[i * N + j];
-    }
-}
-
-static void scatter_block(const int N, const int ts, double *A, double *Alin) {
-  for (int i = 0; i < ts; i++)
-    for (int j = 0; j < ts; j++) {
-      Alin[i * N + j] = A[i * ts + j];
-    }
-}
-
-static void convert_to_blocks(const int ts, const int DIM, const int N,
-                              double Alin[N][N], double *A[DIM][DIM]) {
-  for (int i = 0; i < DIM; i++)
-    for (int j = 0; j < DIM; j++) {
-      gather_block(N, ts, &Alin[i * ts][j * ts], A[i][j]);
-    }
-}
-static void convert_to_blocks_for_onesided(const int ts, const int DIM,
-                                           const int N, double Alin[N][N],
-                                           double *A) {
-  for (int i = 0; i < DIM; i++)
-    for (int j = 0; j < DIM; j++) {
-      gather_block(N, ts, &Alin[i * ts][j * ts], A + (i * DIM + j) * ts * ts);
-    }
-}
-
-static void convert_to_linear(const int ts, const int DIM, const int N,
-                              double *A[DIM][DIM], double Alin[N][N]) {
-  for (int i = 0; i < DIM; i++)
-    for (int j = 0; j < DIM; j++) {
-      scatter_block(N, ts, A[i][j], (double *)&Alin[i * ts][j * ts]);
-    }
-}
-
-static double *malloc_block(const int ts) {
-  double *const block = (double *)malloc(ts * ts * sizeof(double));
-  assert(block != NULL);
-
-  return block;
-}
